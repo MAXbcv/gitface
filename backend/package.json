@@ -1,0 +1,32 @@
+{
+  "name": "gh-fb-autopublisher-backend",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Backend de publication automatique GitHub -> Page Facebook, descriptions IA multi-fournisseurs, MCP, SQLite/Postgres",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
+    "seed": "node src/db/seed.js",
+    "db:export": "node src/scripts/exportData.js",
+    "db:import": "node src/scripts/importData.js",
+    "lint": "node --check src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "morgan": "^1.10.0",
+    "better-sqlite3": "^11.10.0",
+    "pg": "^8.13.1"
+  },
+  "optionalDependencies": {
+    "firebase-admin": "^13.0.2"
+  }
+}

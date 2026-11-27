@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "932599911920",
+    "project_id": "autopublisher-1c18e",
+    "storage_bucket": "autopublisher-1c18e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:932599911920:android:fdb8d3cc599778c4aef935",
+        "android_client_info": {
+          "package_name": "com.maxbcv.autopublisher"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBPTq3uRWkBl6WEAtsqdYVdnBdkPyqCXtE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

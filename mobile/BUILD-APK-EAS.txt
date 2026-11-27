@@ -1,0 +1,20 @@
+AUTOPUBLISHER V2 — BUILD APK EAS
+
+Identifiant Android : com.maxbcv.autopublisher
+Profil EAS : production (APK)
+
+1) Dans Expo > Project settings > Environment variables : ajouter GOOGLE_SERVICES_JSON
+   comme variable de type File dans l’environnement production. Téléverser le fichier
+   google-services.json de Firebase.
+2) Vérifier dans Firebase que le package Android est exactement com.maxbcv.autopublisher.
+3) Définir l’URL HTTPS Render :
+   npx eas-cli@latest env:set --name EXPO_PUBLIC_API_URL --value https://VOTRE-SERVICE.onrender.com --environment production --visibility plaintext
+4) Depuis ce dossier mobile/ :
+   npm ci
+   npx eas-cli@latest login
+   npx eas-cli@latest build:configure
+   npx eas-cli@latest build --platform android --profile production
+
+EAS construit l’APK dans le cloud : Android Studio n’est pas nécessaire.
+Ne jamais mettre la clé privée Firebase Admin dans l’application mobile.
+Voir le README pour les détails.

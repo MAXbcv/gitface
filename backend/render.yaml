@@ -1,0 +1,47 @@
+# Déploiement Render (offre gratuite).
+# 1. Créez un Web Service depuis ce dépôt, root directory = backend
+# 2. Render injecte PORT automatiquement.
+# 3. Renseignez les variables d'environnement dans le dashboard (sync: false).
+#
+# Pour PostgreSQL gratuit : créez une base sur Neon (https://neon.tech) ou
+# Supabase, puis collez son URL dans DATABASE_URL.
+services:
+  - type: web
+    name: gh-fb-autopublisher
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        value: ./data/app.db
+      - key: FB_MOCK
+        value: "false"
+      - key: AI_ENABLED
+        value: "true"
+      - key: AI_REQUIRE_APPROVAL
+        value: "true"
+      - key: AI_DEFAULT_PROVIDER
+        value: gemini
+      - key: APP_API_SECRET
+        sync: false
+      - key: SETTINGS_ENCRYPTION_KEY
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: FB_PAGE_ID
+        sync: false
+      - key: FB_PAGE_ACCESS_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: FCM_SERVICE_ACCOUNT_PATH
+        sync: false
+      - key: FCM_PROJECT_ID
+        sync: false

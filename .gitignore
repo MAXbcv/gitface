@@ -1,0 +1,29 @@
+# Dépendances
+node_modules/
+**/node_modules/
+
+# Variables et secrets
+.env
+.env.*
+!.env.example
+**/*service-account*.json
+**/*private-key*.json
+
+# Bases de données
+*.db
+*.db-shm
+*.db-wal
+backend/data/
+
+# Expo
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+
+# Fichiers générés
+coverage/
+dist/
+build/
+*.log
+.DS_Store
+Thumbs.db

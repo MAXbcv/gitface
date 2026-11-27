@@ -1,0 +1,36 @@
+# Environnement local complet : backend + PostgreSQL (optionnel).
+# SQLite par défaut : commentez le service db et DATABASE_URL si vous n'en voulez pas.
+services:
+  api:
+    build: ./backend
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgres://autopublisher:autopublisher@db:5432/autopublisher
+      DATABASE_SSL: "false"
+      FB_MOCK: "true"
+      FCM_MOCK: "true"
+      AI_ENABLED: "true"
+      AI_REQUIRE_APPROVAL: "true"
+    env_file:
+      - ./backend/.env
+    depends_on:
+      - db
+    volumes:
+      - ./backend/data:/app/data
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: autopublisher
+      POSTGRES_PASSWORD: autopublisher
+      POSTGRES_DB: autopublisher
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
