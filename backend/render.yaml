@@ -17,8 +17,13 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: 22.16.0
+      # Base PostgreSQL Neon : à saisir dans le dashboard Render (sync: false).
+      # Sur le plan gratuit, le disque est éphémère : SQLite serait effacé à
+      # chaque redéploiement, d'où l'usage de Neon.
       - key: DATABASE_URL
-        value: ./data/app.db
+        sync: false
       - key: FB_MOCK
         value: "false"
       - key: AI_ENABLED
