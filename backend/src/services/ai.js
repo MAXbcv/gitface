@@ -42,11 +42,12 @@ const PRESETS = [
     nom: 'OpenRouter (modèles :free)',
     type: 'openai_compatible',
     base_url: 'https://openrouter.ai/api/v1',
-    modele: 'meta-llama/llama-3.3-70b-instruct:free',
+    modele: 'openrouter/free',
     secret_key: 'openrouter_api_key',
     env_key: 'openrouterApiKey',
     free: true,
-    description: 'Choisir un modèle suffixé « :free » pour rester à 0 €.',
+    description:
+      'Routage automatique vers un modèle gratuit disponible. Évite les modèles « :free » retirés.',
   },
   {
     id: 'mistral',
@@ -449,9 +450,27 @@ async function callOpenAICompatible(provider, apiKey, prompt) {
     err.status = response.status;
     throw err;
   }
-  const content = json.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Réponse IA vide ou inattendue (chat completions).');
-  return String(content).trim();
+  const choice = json.choices?.[0];
+  const message = choice?.message;
+  const rawContent = message?.content ?? message?.output_text;
+  let content = '';
+  if (typeof rawContent === 'string') {
+    content = rawContent;
+  } else if (Array.isArray(rawContent)) {
+    content = rawContent
+      .filter((part) => part && (part.type === 'text' || part.type === 'output_text'))
+      .map((part) => part.text || '')
+      .join('\n');
+  }
+  if (content.trim()) return content.trim();
+
+  const details = [
+    `modèle ${json.model || provider.modele}`,
+    `fin ${choice?.finish_reason || 'inconnue'}`,
+    `message ${message ? Object.keys(message).join(', ') || 'sans champ' : 'absent'}`,
+  ];
+  if (message?.refusal) details.push('réponse refusée');
+  throw new Error(`Réponse IA sans texte exploitable (${details.join(' ; ')}).`);
 }
 
 /** Transforme [{name,url,token}] en paramètre `mcp_servers` de l'API Claude. */
@@ -602,4 +621,5 @@ module.exports = {
   toAnthropicMcpServers,
   parseMcpServers,
   buildPrompt,
+  callOpenAICompatible,
 };

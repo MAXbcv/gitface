@@ -22,7 +22,12 @@ const crypto = require('node:crypto');
 const { initDb, closeDb, getDb, setSetting } = require('../src/db/db');
 const { buildApp } = require('../src/app');
 const { toPgPlaceholders, translateSchemaForPostgres } = require('../src/db/adapter');
-const { toAnthropicMcpServers, parseMcpServers } = require('../src/services/ai');
+const {
+  PRESETS,
+  callOpenAICompatible,
+  toAnthropicMcpServers,
+  parseMcpServers,
+} = require('../src/services/ai');
 const { eventImageUrl, findRepositoryImage } = require('../src/services/github');
 const { publishToPage } = require('../src/services/facebook');
 const { config } = require('../src/config');
@@ -188,6 +193,74 @@ test('GET /api/ai-providers/presets expose les fournisseurs gratuits', async () 
   const gemini = res.body.data.find((p) => p.id === 'gemini');
   assert.equal(gemini.free, true);
   assert.equal(gemini.type, 'openai_compatible');
+  assert.equal(PRESETS.find((preset) => preset.id === 'openrouter').modele, 'openrouter/free');
+});
+
+test('OpenRouter : extrait le texte des blocs de contenu compatibles', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        model: 'openrouter/free',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Nouvelle mise à jour publiée.' }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+
+  try {
+    const text = await callOpenAICompatible(
+      {
+        base_url: 'https://openrouter.ai/api/v1',
+        modele: 'openrouter/free',
+      },
+      'openrouter-test-key',
+      'Écris une publication de test.'
+    );
+    assert.equal(text, 'Nouvelle mise à jour publiée.');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('OpenRouter : explique une réponse HTTP réussie mais sans texte', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        model: 'recursive/flint-v1.0:free',
+        choices: [
+          {
+            finish_reason: 'length',
+            message: { role: 'assistant', reasoning: 'raisonnement masqué' },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+
+  try {
+    await assert.rejects(
+      callOpenAICompatible(
+        {
+          base_url: 'https://openrouter.ai/api/v1',
+          modele: 'openrouter/free',
+        },
+        'openrouter-test-key',
+        'Écris une publication de test.'
+      ),
+      /modèle recursive\/flint-v1\.0:free ; fin length ; message role, reasoning/
+    );
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
 
 test('CRUD fournisseur IA avec clé et serveurs MCP masqués', async () => {

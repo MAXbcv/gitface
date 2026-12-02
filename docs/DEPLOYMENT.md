@@ -190,8 +190,10 @@ fonctionne normalement.
 
 ### OpenRouter (modèles `:free`)
 
-Clé sur [openrouter.ai/keys](https://openrouter.ai/keys). Choisissez un modèle suffixé `:free`
-(ex. `meta-llama/llama-3.3-70b-instruct:free`).
+Clé sur [openrouter.ai/keys](https://openrouter.ai/keys). Le preset utilise `openrouter/free`,
+qui route automatiquement chaque requête vers un modèle gratuit disponible — plus robuste que
+d'épingler un modèle précis (les variantes `:free` sont régulièrement retirées). Pour en choisir
+un explicitement, prenez un ID suffixé `:free` sur [openrouter.ai/models](https://openrouter.ai/models).
 
 ---
 
