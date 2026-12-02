@@ -117,11 +117,12 @@ async function uploadRepoImage(fullName: string, uri: string, fileName: string):
   const timer = setTimeout(() => controller.abort(), 120_000);
 
   try {
+    const contentType = image.type || 'image/jpeg';
     const response = await fetch(`${base}/api/repos/${encodeURIComponent(fullName)}/images`, {
       method: 'POST',
       signal: controller.signal,
       headers: {
-        'Content-Type': 'image/jpeg',
+        'Content-Type': contentType,
         'X-File-Name': encodeURIComponent(fileName),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

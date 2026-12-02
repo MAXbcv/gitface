@@ -33,15 +33,17 @@ function imageMetadata(row) {
   };
 }
 
-function isValidImage(data, contentType) {
-  if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_IMAGE_SIZE) return false;
-  if (contentType === 'image/jpeg') {
-    return data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+// Détecte le type réel de l'image depuis ses premiers octets (magic bytes),
+// pour ne pas dépendre du Content-Type déclaré par le client (qui ment parfois).
+function detectImageType(data) {
+  if (!Buffer.isBuffer(data) || data.length < 8 || data.length > MAX_IMAGE_SIZE) return null;
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+  if (data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
+  if (data.length >= 12 && data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP') {
+    return 'image/webp';
   }
-  if (contentType === 'image/png') {
-    return data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  }
-  return false;
+  if (data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46) return 'image/gif';
+  return null;
 }
 
 router.get(
@@ -101,7 +103,7 @@ router.get(
 
 router.post(
   '/:fullName/images',
-  express.raw({ type: ['image/jpeg', 'image/png'], limit: MAX_IMAGE_SIZE }),
+  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/octet-stream'], limit: MAX_IMAGE_SIZE }),
   asyncHandler(async (req, res) => {
     const db = getDb();
     const fullName = decodeURIComponent(req.params.fullName);
@@ -111,11 +113,11 @@ router.post(
       await upsertRepo(fullName);
     }
 
-    const contentType = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const data = req.body;
-    if (!isValidImage(data, contentType)) {
+    const contentType = detectImageType(data);
+    if (!contentType) {
       return res.status(400).json({
-        error: `Fichier invalide. Choisis une image JPG ou PNG de moins de ${MAX_IMAGE_SIZE / 1024 / 1024} Mo.`,
+        error: `Fichier invalide. Choisis une image JPG, PNG, WEBP ou GIF de moins de ${MAX_IMAGE_SIZE / 1024 / 1024} Mo.`,
       });
     }
 
