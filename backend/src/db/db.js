@@ -64,10 +64,20 @@ async function initDb(options = {}) {
   const db = await openDatabase(filename);
   const schemaPath = path.join(__dirname, 'schema.sql');
   await applySchema(db, fs.readFileSync(schemaPath, 'utf8'));
+  await ensureColumn(db, 'posts', 'image_url');
+  await ensureColumn(db, 'posts', 'include_event_image', 'INTEGER NOT NULL DEFAULT 1');
 
   state = { db, driver: db.driver, kind: db.kind, filename };
   await seedDefaults(db);
   return db;
+}
+
+async function ensureColumn(db, table, column, definition = 'TEXT') {
+  try {
+    await db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
+  } catch {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 async function seedDefaults(db) {
@@ -95,7 +105,17 @@ async function closeDb() {
 
 async function resetDb() {
   const db = getDb();
-  for (const table of ['audit_log', 'posts', 'devices', 'deliveries', 'repos', 'ai_providers', 'settings']) {
+  for (const table of [
+    'audit_log',
+    'post_images',
+    'posts',
+    'repo_images',
+    'devices',
+    'deliveries',
+    'repos',
+    'ai_providers',
+    'settings',
+  ]) {
     // eslint-disable-next-line no-await-in-loop
     await db.exec(`DELETE FROM ${table}`);
   }

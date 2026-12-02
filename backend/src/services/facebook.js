@@ -33,38 +33,17 @@ async function isMockMode() {
 }
 
 /**
- * Publie un message sur la Page Facebook via la Graph API.
- * En mode mock (dev / tests), renvoie un identifiant factice sans appel réseau.
+ * Appelle la Graph API et normalise la réponse/les erreurs.
+ * En mode mock (dev / tests), aucun appel réseau n’est effectué par les
+ * fonctions publiques.
  */
-async function publishToPage({ message, link, pageId, accessToken } = {}) {
-  const targetPage = await resolvePageId(pageId);
-  const token = await resolveAccessToken(accessToken);
-
-  if (!message || !String(message).trim()) {
-    throw new FacebookError('Le message à publier est vide.', { retryable: false });
-  }
-
-  if (config.fbMock || !token || !targetPage) {
-    const id = `mock_${targetPage || 'page'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    log.info('Publication simulée (mode mock)', { pageId: targetPage || 'mock', length: message.length });
-    return { id, mocked: true };
-  }
-
-  const url = `https://graph.facebook.com/${config.fbGraphVersion}/${encodeURIComponent(
-    targetPage
-  )}/feed`;
-
-  const body = new URLSearchParams();
-  body.set('message', String(message));
-  if (link) body.set('link', link);
-  body.set('access_token', token);
-
+async function graphJson(url, { method = 'POST', body, headers = {} } = {}) {
   let response;
   try {
     response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+      method,
+      ...(Object.keys(headers).length ? { headers } : {}),
+      ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(config.requestTimeoutMs),
     });
   } catch (err) {
@@ -84,7 +63,6 @@ async function publishToPage({ message, link, pageId, accessToken } = {}) {
   if (!response.ok || json.error) {
     const fbError = json.error || {};
     const code = fbError.code;
-    // 1/2 = erreurs temporaires Graph API, 4/17/32/613 = rate limiting
     const retryable = [1, 2, 4, 17, 32, 341, 613].includes(code) || response.status >= 500;
     throw new FacebookError(fbError.message || `Erreur Graph API (HTTP ${response.status})`, {
       status: response.status,
@@ -94,17 +72,130 @@ async function publishToPage({ message, link, pageId, accessToken } = {}) {
       body: json,
     });
   }
+  return json;
+}
 
-  if (!json.id) {
+async function uploadUnpublishedPhoto(image, targetPage, token) {
+  const url = `https://graph.facebook.com/${config.fbGraphVersion}/${encodeURIComponent(targetPage)}/photos`;
+  const form = new FormData();
+  if (image.url) {
+    form.set('url', image.url);
+  } else {
+    form.set(
+      'source',
+      new Blob([image.data], { type: image.contentType || 'image/jpeg' }),
+      image.fileName || 'image.jpg'
+    );
+  }
+  form.set('published', 'false');
+  form.set('access_token', token);
+  const result = await graphJson(url, { body: form });
+  if (!result.id) {
+    throw new FacebookError('La Graph API n’a pas retourné l’identifiant de la photo.', {
+      body: result,
+      retryable: false,
+    });
+  }
+  return result.id;
+}
+
+async function publishToPage({ message, link, images = [], imageUrl, pageId, accessToken } = {}) {
+  const targetPage = await resolvePageId(pageId);
+  const token = await resolveAccessToken(accessToken);
+  const media = [...images];
+  if (imageUrl) media.unshift({ url: imageUrl });
+
+  if (!message || !String(message).trim()) {
+    throw new FacebookError('Le message à publier est vide.', { retryable: false });
+  }
+
+  if (config.fbMock || !token || !targetPage) {
+    const id = `mock_${targetPage || 'page'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    log.info('Publication simulée (mode mock)', {
+      pageId: targetPage || 'mock',
+      length: message.length,
+      imageCount: media.length,
+    });
+    return { id, mocked: true };
+  }
+
+  let json;
+  const endpoint = `https://graph.facebook.com/${config.fbGraphVersion}/${encodeURIComponent(targetPage)}`;
+  if (media.length) {
+    const photoIds = [];
+    for (const image of media) {
+      // eslint-disable-next-line no-await-in-loop
+      photoIds.push(await uploadUnpublishedPhoto(image, targetPage, token));
+    }
+    const body = new URLSearchParams();
+    body.set('message', [String(message), link].filter(Boolean).join('\n\n'));
+    photoIds.forEach((photoId, index) => {
+      body.set(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
+    });
+    body.set('access_token', token);
+    json = await graphJson(`${endpoint}/feed`, {
+      body,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+  } else {
+    const body = new URLSearchParams();
+    body.set('message', String(message));
+    if (link) body.set('link', link);
+    body.set('access_token', token);
+    json = await graphJson(`${endpoint}/feed`, {
+      body,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+  }
+
+  const publishedId = json.post_id || json.id;
+  if (!publishedId) {
     throw new FacebookError('Réponse Graph API inattendue : identifiant de post manquant.', {
-      status: response.status,
       body: json,
       retryable: false,
     });
   }
 
-  log.info('Post publié sur Facebook', { fbPostId: json.id, pageId: targetPage });
-  return { id: json.id, mocked: false };
+  log.info('Post publié sur Facebook', {
+    fbPostId: publishedId,
+    pageId: targetPage,
+    imageCount: media.length,
+  });
+  return { id: publishedId, mocked: false };
+}
+
+/**
+ * Supprime un post Facebook (utilisé par la republication en mode « remplacer »).
+ * Renvoie `{ ok: true, mocked }`. Un post déjà supprimé (code Graph 100 / 803)
+ * n'est pas considéré comme une erreur fatale.
+ */
+async function deleteFromPage({ fbPostId, pageId, accessToken } = {}) {
+  if (!fbPostId) {
+    throw new FacebookError('Identifiant de post Facebook manquant.', { retryable: false });
+  }
+  const targetPage = await resolvePageId(pageId);
+  const token = await resolveAccessToken(accessToken);
+
+  if (config.fbMock || !token || !targetPage) {
+    log.info('Suppression simulée (mode mock)', { fbPostId });
+    return { ok: true, mocked: true };
+  }
+
+  const url = `https://graph.facebook.com/${config.fbGraphVersion}/${encodeURIComponent(
+    fbPostId
+  )}?access_token=${encodeURIComponent(token)}`;
+  try {
+    await graphJson(url, { method: 'DELETE' });
+  } catch (err) {
+    // Post déjà absent : on considère la suppression comme réussie.
+    if (err instanceof FacebookError && [100, 803].includes(err.code)) {
+      log.warn('Post Facebook déjà supprimé ou introuvable', { fbPostId, code: err.code });
+      return { ok: true, missing: true };
+    }
+    throw err;
+  }
+  log.info('Post supprimé sur Facebook', { fbPostId, pageId: targetPage });
+  return { ok: true, mocked: false };
 }
 
 /**
@@ -127,4 +218,4 @@ async function checkPageAccess({ pageId, accessToken } = {}) {
   return { ok: true, pageId: json.id, name: json.name };
 }
 
-module.exports = { publishToPage, checkPageAccess, FacebookError, isMockMode };
+module.exports = { publishToPage, deleteFromPage, checkPageAccess, FacebookError, isMockMode };

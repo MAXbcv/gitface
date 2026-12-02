@@ -54,6 +54,15 @@ export class ApiError extends Error {
   }
 }
 
+export interface RepoImage {
+  id: number;
+  repo_source: string;
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+}
+
 async function request<T>(path: string, options: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   const base = await getApiBaseUrl();
   const token = await getApiToken();
@@ -98,6 +107,46 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = D
   }
 }
 
+async function uploadRepoImage(fullName: string, uri: string, fileName: string): Promise<RepoImage> {
+  const base = await getApiBaseUrl();
+  const token = await getApiToken();
+  const fileResponse = await fetch(uri);
+  if (!fileResponse.ok) throw new ApiError('Impossible de lire ce fichier depuis l’appareil.');
+  const image = await fileResponse.blob();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
+
+  try {
+    const response = await fetch(`${base}/api/repos/${encodeURIComponent(fullName)}/images`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'X-File-Name': encodeURIComponent(fileName),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: image,
+    });
+    const text = await response.text();
+    let body: any = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = { raw: text };
+    }
+    if (!response.ok) {
+      throw new ApiError(body?.error || `Erreur HTTP ${response.status}`, response.status);
+    }
+    return body as RepoImage;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if ((err as Error).name === 'AbortError') throw new ApiError('Délai dépassé pendant l’envoi de l’image.');
+    throw new ApiError(`Échec de l’envoi de l’image. ${(err as Error).message || ''}`.trim());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -118,6 +167,9 @@ export interface Post {
   title: string | null;
   contenu: string;
   link: string | null;
+  image_url: string | null;
+  include_event_image?: boolean;
+  images?: RepoImage[];
   statut: PostStatus;
   fb_post_id: string | null;
   error: string | null;
@@ -233,11 +285,28 @@ export const api = {
     return request<{ data: Post[]; total: number; limit: number; offset: number }>(`/api/posts${suffix}`);
   },
 
-  getPost: (id: number) => request<Post & { events: AuditEntry[] }>(`/api/posts/${id}`),
+  listRepoImages: (fullName: string) =>
+    request<{ data: RepoImage[]; total: number }>(`/api/repos/${encodeURIComponent(fullName)}/images`),
+
+  uploadRepoImage,
+
+  getPost: (id: number) => request<Post & { events: AuditEntry[]; images: RepoImage[] }>(`/api/posts/${id}`),
+
+  setPostImages: (id: number, imageIds: number[], includeEventImage: boolean) =>
+    request<{ ok: boolean; image_ids: number[]; include_event_image: boolean }>(`/api/posts/${id}/images`, {
+      method: 'PUT',
+      body: JSON.stringify({ image_ids: imageIds, include_event_image: includeEventImage }),
+    }),
 
   retryPost: (id: number) => request<{ ok: boolean; post: Post }>(`/api/posts/${id}/retry`, { method: 'POST' }),
 
   approvePost: (id: number) => request<{ ok: boolean; post: Post }>(`/api/posts/${id}/approve`, { method: 'POST' }),
+
+  republishPost: (id: number, mode: 'new' | 'replace' = 'new') =>
+    request<{ ok: boolean; post: Post; mode: 'new' | 'replace' }>(`/api/posts/${id}/republish`, {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
 
   regeneratePost: (id: number) =>
     request<{ ok: boolean; post: Post; ai?: { provider?: string; model?: string } }>(

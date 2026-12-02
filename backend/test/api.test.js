@@ -23,6 +23,9 @@ const { initDb, closeDb, getDb, setSetting } = require('../src/db/db');
 const { buildApp } = require('../src/app');
 const { toPgPlaceholders, translateSchemaForPostgres } = require('../src/db/adapter');
 const { toAnthropicMcpServers, parseMcpServers } = require('../src/services/ai');
+const { eventImageUrl, findRepositoryImage } = require('../src/services/github');
+const { publishToPage } = require('../src/services/facebook');
+const { config } = require('../src/config');
 
 const AUTH = { Authorization: `Bearer ${process.env.APP_API_SECRET}` };
 let server;
@@ -49,7 +52,7 @@ async function api(path, options = {}) {
 
 async function waitFor(fn, { timeout = 3000, interval = 50 } = {}) {
   const started = Date.now();
-  for (;;) {
+  for (; ;) {
     const value = await fn();
     if (value) return value;
     if (Date.now() - started > timeout) throw new Error('Délai dépassé en attendant une condition');
@@ -70,7 +73,7 @@ function pushPayload(after = 'abc123') {
       {
         message: 'feat: ajoute la génération IA\n\nDétails du commit',
         author: { name: 'Alice' },
-        added: ['src/services/ai.js'],
+        added: ['src/services/ai.js', 'captures/demo.png'],
         modified: ['src/app.js'],
         removed: [],
       },
@@ -250,6 +253,158 @@ test('webhook : signature invalide rejetée', async () => {
   assert.equal(res.status, 401);
 });
 
+test('image GitHub : sélectionne les captures publiques du push et ignore les dépôts privés', () => {
+  const payload = pushPayload('image-commit');
+  assert.equal(
+    eventImageUrl('push', payload),
+    'https://raw.githubusercontent.com/acme/demo/image-commit/captures/demo.png'
+  );
+  payload.repository.private = true;
+  assert.equal(eventImageUrl('push', payload), null);
+  assert.equal(
+    eventImageUrl('release', {
+      repository: { full_name: 'acme/demo', private: false },
+      release: {
+        assets: [
+          {
+            name: 'capture.png',
+            content_type: 'image/png',
+            browser_download_url: 'https://github.com/acme/demo/releases/download/v1/capture.png',
+          },
+        ],
+      },
+    }),
+    'https://github.com/acme/demo/releases/download/v1/capture.png'
+  );
+});
+
+test('image GitHub : recherche une image existante dans le dépôt public', async () => {
+  const originalFetch = global.fetch;
+  let requestedUrl;
+  let requestedAuth;
+  global.fetch = async (url, options) => {
+    requestedUrl = String(url);
+    requestedAuth = options.headers.Authorization;
+    return new Response(
+      JSON.stringify({
+        tree: [
+          { type: 'blob', path: 'mobile/assets/icon.png', size: 1200 },
+          { type: 'blob', path: 'docs/capture-demo.jpg', size: 2400 },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  try {
+    const image = await findRepositoryImage('acme/demo', 'abc123', { token: 'github-test-token' });
+    assert.equal(
+      image,
+      'https://raw.githubusercontent.com/acme/demo/abc123/docs/capture-demo.jpg'
+    );
+    assert.match(requestedUrl, /\/repos\/acme\/demo\/git\/trees\/abc123\?recursive=1$/);
+    assert.equal(requestedAuth, 'Bearer github-test-token');
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Facebook : joint plusieurs photos à une publication et conserve son ID', async () => {
+  const originalFetch = global.fetch;
+  const originalMock = config.fbMock;
+  const originalPageId = config.fbPageId;
+  const originalToken = config.fbPageAccessToken;
+  const requests = [];
+  config.fbMock = false;
+  config.fbPageId = 'test-page';
+  config.fbPageAccessToken = 'test-page-token';
+  global.fetch = async (url, options) => {
+    requests.push({ url: String(url), body: options.body });
+    const photoIndex = requests.length;
+    return new Response(
+      JSON.stringify(String(url).endsWith('/photos') ? { id: `photo-${photoIndex}` } : { id: 'page-post-id' }),
+      {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      }
+    );
+  };
+
+  try {
+    const result = await publishToPage({
+      message: 'Essai image',
+      link: 'https://github.com/acme/demo',
+      images: [
+        { url: 'https://raw.githubusercontent.com/acme/demo/main/capture.png' },
+        { data: Buffer.from([0xff, 0xd8, 0xff]), fileName: 'upload.jpg', contentType: 'image/jpeg' },
+      ],
+    });
+    assert.equal(requests.length, 3);
+    assert.match(requests[0].url, /\/test-page\/photos$/);
+    assert.equal(requests[0].body.get('url'), 'https://raw.githubusercontent.com/acme/demo/main/capture.png');
+    assert.equal(requests[0].body.get('published'), 'false');
+    assert.equal(requests[1].body.get('source').name, 'upload.jpg');
+    assert.match(requests[2].url, /\/test-page\/feed$/);
+    assert.equal(
+      requests[2].body.get('message'),
+      'Essai image\n\nhttps://github.com/acme/demo'
+    );
+    assert.equal(requests[2].body.get('attached_media[0]'), JSON.stringify({ media_fbid: 'photo-1' }));
+    assert.equal(requests[2].body.get('attached_media[1]'), JSON.stringify({ media_fbid: 'photo-2' }));
+    assert.equal(result.id, 'page-post-id');
+    assert.equal(result.mocked, false);
+  } finally {
+    global.fetch = originalFetch;
+    config.fbMock = originalMock;
+    config.fbPageId = originalPageId;
+    config.fbPageAccessToken = originalToken;
+  }
+});
+
+test('galerie dépôt : importe, liste et sélectionne une image pour un post', async () => {
+  const createdRepo = await api('/api/repos', {
+    method: 'POST',
+    body: JSON.stringify({ full_name: 'acme/image-demo' }),
+  });
+  assert.equal(createdRepo.status, 201);
+
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]);
+  const uploaded = await api('/api/repos/acme%2Fimage-demo/images', {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/png', 'X-File-Name': 'capture.png' },
+    body: png,
+  });
+  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.body.file_name, 'capture.png');
+  assert.equal(uploaded.body.file_size, png.length);
+
+  const imageResponse = await fetch(
+    `${baseUrl}/api/repos/acme%2Fimage-demo/images/${uploaded.body.id}/content`,
+    { headers: AUTH }
+  );
+  assert.equal(imageResponse.status, 200);
+  assert.deepEqual(Buffer.from(await imageResponse.arrayBuffer()), png);
+
+  const post = await api('/api/posts', {
+    method: 'POST',
+    body: JSON.stringify({ repo_source: 'acme/image-demo', contenu: 'Publication test' }),
+  });
+  const selection = await api(`/api/posts/${post.body.id}/images`, {
+    method: 'PUT',
+    body: JSON.stringify({ image_ids: [uploaded.body.id], include_event_image: false }),
+  });
+  assert.equal(selection.status, 200);
+  const detail = await api(`/api/posts/${post.body.id}`);
+  assert.equal(detail.body.images.length, 1);
+  assert.equal(detail.body.images[0].file_name, 'capture.png');
+
+  const invalid = await api(`/api/posts/${post.body.id}/images`, {
+    method: 'PUT',
+    body: JSON.stringify({ image_ids: [999999], include_event_image: false }),
+  });
+  assert.equal(invalid.status, 400);
+});
+
 test('webhook : publication automatique en mode mock', async () => {
   await setSetting('ai_enabled', '0');
   await setSetting('ai_require_approval', '0');
@@ -267,11 +422,35 @@ test('webhook : publication automatique en mode mock', async () => {
   assert.equal(post.statut, 'published');
   assert.ok(post.fb_post_id);
   assert.match(post.contenu, /acme\/demo/);
+  assert.equal(
+    post.image_url,
+    'https://raw.githubusercontent.com/acme/demo/auto-1/captures/demo.png'
+  );
 
   // Rejeu de la même livraison : idempotent.
   const replay = await postWebhook(pushPayload('auto-1'), { delivery });
   assert.equal(replay.status, 200);
   assert.equal(replay.body.duplicate, true);
+});
+
+test('webhook : un dépôt privé n’associe pas d’image GitHub non publique', async () => {
+  await setSetting('ai_enabled', '0');
+  await setSetting('ai_require_approval', '1');
+  await setSetting('auto_publish', '1');
+  const payload = pushPayload('fallback-image');
+  payload.repository.full_name = 'acme/fallback';
+  payload.repository.private = true;
+  payload.commits[0].added = ['src/new-file.js'];
+  const res = await postWebhook(payload);
+  assert.equal(res.status, 202);
+
+  const post = await waitFor(async () => {
+    const row = await getDb()
+      .prepare('SELECT * FROM posts WHERE dedup_key = ?')
+      .get('push:acme/fallback:fallback-image');
+    return row && row.statut === 'pending_approval' ? row : null;
+  });
+  assert.equal(post.image_url, null);
 });
 
 test('webhook : mise en attente puis approbation manuelle', async () => {
@@ -307,6 +486,81 @@ test('régénération IA sans fournisseur disponible renvoie une erreur explicit
   assert.equal(res.status, 502);
   assert.ok(res.body.error);
   await setSetting('ai_enabled', '0');
+});
+
+// ---------------------------------------------------------------------------
+// Republication
+// ---------------------------------------------------------------------------
+
+test('republication : images modifiables après publication + republication (nouveau / remplacement)', async () => {
+  await setSetting('ai_enabled', '0');
+  await setSetting('ai_require_approval', '0');
+  await setSetting('auto_publish', '1');
+
+  const createdRepo = await api('/api/repos', {
+    method: 'POST',
+    body: JSON.stringify({ full_name: 'acme/republish-demo' }),
+  });
+  assert.equal(createdRepo.status, 201);
+
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 7]);
+  const uploaded = await api('/api/repos/acme%2Frepublish-demo/images', {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/png', 'X-File-Name': 'shot.png' },
+    body: png,
+  });
+  assert.equal(uploaded.status, 201);
+
+  const post = await api('/api/posts', {
+    method: 'POST',
+    body: JSON.stringify({ repo_source: 'acme/republish-demo', contenu: 'À republier' }),
+  });
+  assert.equal(post.status, 201);
+
+  const approved = await api(`/api/posts/${post.body.id}/approve`, { method: 'POST' });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.post.statut, 'published');
+  const firstFbId = approved.body.post.fb_post_id;
+  assert.ok(firstFbId);
+
+  // Les images restent modifiables après publication (préparation de la republication).
+  const setImages = await api(`/api/posts/${post.body.id}/images`, {
+    method: 'PUT',
+    body: JSON.stringify({ image_ids: [uploaded.body.id], include_event_image: false }),
+  });
+  assert.equal(setImages.status, 200);
+
+  // Republication « nouveau post » : nouveau fb_post_id, le post reste publié.
+  const asNew = await api(`/api/posts/${post.body.id}/republish`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'new' }),
+  });
+  assert.equal(asNew.status, 200);
+  assert.equal(asNew.body.mode, 'new');
+  assert.equal(asNew.body.post.statut, 'published');
+  assert.ok(asNew.body.post.fb_post_id);
+  assert.notEqual(asNew.body.post.fb_post_id, firstFbId);
+
+  // Republication « remplacement » : l'ancienne publication est supprimée puis recréée.
+  const replaced = await api(`/api/posts/${post.body.id}/republish`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'replace' }),
+  });
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.mode, 'replace');
+  assert.equal(replaced.body.post.statut, 'published');
+  assert.ok(replaced.body.post.fb_post_id);
+
+  // Republication refusée sur un post non publié.
+  const pending = await api('/api/posts', {
+    method: 'POST',
+    body: JSON.stringify({ repo_source: 'acme/republish-demo', contenu: 'Encore en attente' }),
+  });
+  const refused = await api(`/api/posts/${pending.body.id}/republish`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'new' }),
+  });
+  assert.equal(refused.status, 409);
 });
 
 // ---------------------------------------------------------------------------

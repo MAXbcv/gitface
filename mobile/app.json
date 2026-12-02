@@ -41,6 +41,12 @@
       "expo-router",
       "expo-secure-store",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Autoriser AutoPublisher à sélectionner des images pour les publications."
+        }
+      ],
+      [
         "expo-notifications",
         {
           "color": "#2563eb"

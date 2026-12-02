@@ -2,9 +2,9 @@
 
 const { getDb, nowIso, getSetting, getBoolSetting, audit } = require('../db/db');
 const { config } = require('../config');
-const { publishToPage, FacebookError } = require('./facebook');
+const { publishToPage, deleteFromPage, FacebookError } = require('./facebook');
 const { sendPush } = require('./fcm');
-const { buildPostContent, truncate } = require('./github');
+const { buildPostContent, findRepositoryImage, truncate } = require('./github');
 const { generateDescription } = require('./ai');
 const { createLogger } = require('../utils/logger');
 
@@ -84,6 +84,7 @@ function serializePost(row) {
     attempts: Number(row.attempts || 0),
     ai_provider: row.ai_provider || null,
     ai_model: row.ai_model || null,
+    include_event_image: Boolean(Number(row.include_event_image ?? 1)),
   };
 }
 
@@ -93,7 +94,7 @@ function serializePost(row) {
  */
 async function createPostFromEvent(event) {
   const db = getDb();
-  const repo = await getRepo(event.repo);
+  const repo = (await getRepo(event.repo)) || (await upsertRepo(event.repo));
   if (repo && !repo.enabled) {
     return { created: false, reason: 'dépôt désactivé', post: null, autoPublish: false };
   }
@@ -116,9 +117,9 @@ async function createPostFromEvent(event) {
 
   const result = await db
     .prepare(
-      `INSERT INTO posts (repo_source, event_type, event_ref, title, contenu, link, statut,
+      `INSERT INTO posts (repo_source, event_type, event_ref, title, contenu, link, image_url, statut,
          attempts, dedup_key, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`
     )
     .run(
       event.repo,
@@ -127,6 +128,7 @@ async function createPostFromEvent(event) {
       event.title || null,
       contenu,
       event.link || null,
+      event.context?.image_url || null,
       event.dedupKey || null,
       ts,
       ts
@@ -165,6 +167,19 @@ async function generateAndPublish(postId, context = null) {
   if (!post) return { ok: false, error: 'Post introuvable' };
   if (!['pending', 'pending_approval'].includes(post.statut)) {
     return { ok: false, error: `Post au statut « ${post.statut} » : pas de génération.` };
+  }
+
+  if (context && !context.image_url && context.image_ref) {
+    const repositoryImage = await findRepositoryImage(context.repo || post.repo_source, context.image_ref, {
+      privateRepo: context.repo_private,
+      token: config.githubToken,
+    });
+    if (repositoryImage) {
+      await db
+        .prepare('UPDATE posts SET image_url = ?, updated_at = ? WHERE id = ?')
+        .run(repositoryImage, nowIso(), postId);
+      post.image_url = repositoryImage;
+    }
   }
 
   const aiEnabled = await getBoolSetting('ai_enabled', config.aiEnabled);
@@ -291,9 +306,9 @@ async function publishPost(postId, { force = false } = {}) {
   const maxAttempts = Math.max(
     1,
     Number.parseInt(await getSetting('max_attempts', String(config.maxPublishAttempts)), 10) ||
-      config.maxPublishAttempts
+    config.maxPublishAttempts
   );
-  if (Number(post.attempts || 0) >= maxAttempts) {
+  if (!force && Number(post.attempts || 0) >= maxAttempts) {
     return {
       ok: false,
       status: 409,
@@ -303,12 +318,17 @@ async function publishPost(postId, { force = false } = {}) {
   }
 
   const ts = nowIso();
+  const claimStatuses = force
+    ? ['pending', 'pending_approval', 'failed', 'published']
+    : ['pending', 'pending_approval', 'failed'];
+  const placeholders = claimStatuses.map(() => '?').join(', ');
   const claim = await db
     .prepare(
-      `UPDATE posts SET statut = 'publishing', attempts = attempts + 1, error = NULL, updated_at = ?
-       WHERE id = ? AND statut IN ('pending', 'pending_approval', 'failed')`
+      `UPDATE posts SET statut = 'publishing', attempts = ${force ? 1 : 'attempts + 1'},
+         error = NULL, updated_at = ?
+       WHERE id = ? AND statut IN (${placeholders})`
     )
-    .run(ts, postId);
+    .run(ts, postId, ...claimStatuses);
 
   if (claim.changes === 0) {
     const current = await db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
@@ -324,9 +344,29 @@ async function publishPost(postId, { force = false } = {}) {
   const accessToken = repo?.access_token || null;
 
   try {
+    const images = [];
+    if (post.image_url && Boolean(Number(post.include_event_image ?? 1))) {
+      images.push({ url: post.image_url });
+    }
+    const uploadedImages = await db
+      .prepare(
+        `SELECT ri.file_name, ri.content_type, ri.file_data
+         FROM post_images pi JOIN repo_images ri ON ri.id = pi.repo_image_id
+         WHERE pi.post_id = ? ORDER BY pi.position ASC, pi.repo_image_id ASC`
+      )
+      .all(postId);
+    for (const image of uploadedImages) {
+      images.push({
+        data: image.file_data,
+        fileName: image.file_name,
+        contentType: image.content_type,
+      });
+    }
+
     const result = await publishToPage({
       message: post.contenu,
       link: post.link,
+      images,
       pageId,
       accessToken,
     });
@@ -364,6 +404,57 @@ async function publishPost(postId, { force = false } = {}) {
     log.warn('Publication échouée', { postId, error: message, retryable: err.retryable });
     return { ok: false, status: 502, error: message, post: updated };
   }
+}
+
+/**
+ * Republie un post déjà publié, éventuellement avec de nouvelles images.
+ * - mode « new »     : crée une nouvelle publication (l’ancienne reste en ligne).
+ * - mode « replace » : supprime l’ancienne publication Facebook puis en crée une nouvelle.
+ */
+async function republishPost(postId, { mode = 'new' } = {}) {
+  const db = getDb();
+  const post = await db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
+  if (!post) return { ok: false, status: 404, error: 'Post introuvable' };
+  if (post.statut !== 'published') {
+    return {
+      ok: false,
+      status: 409,
+      error: `Ce post n’est pas publié (statut « ${post.statut} »).`,
+      post: serializePost(post),
+    };
+  }
+
+  const normalized = mode === 'replace' ? 'replace' : 'new';
+
+  if (normalized === 'replace' && post.fb_post_id) {
+    const repo = await getRepo(post.repo_source);
+    try {
+      await deleteFromPage({
+        fbPostId: post.fb_post_id,
+        pageId: repo?.page_id || null,
+        accessToken: repo?.access_token || null,
+      });
+      await audit(postId, 'fb_deleted', 'Ancienne publication Facebook supprimée (remplacement)', {
+        fbPostId: post.fb_post_id,
+      });
+    } catch (err) {
+      const message = err instanceof FacebookError ? err.message : String(err.message || err);
+      await audit(postId, 'fb_delete_failed', `Échec de la suppression Facebook : ${message}`);
+      return { ok: false, status: 502, error: message, post: serializePost(post) };
+    }
+  }
+
+  const result = await publishPost(postId, { force: true });
+  if (result.ok) {
+    await audit(
+      postId,
+      normalized === 'replace' ? 'republished_replaced' : 'republished',
+      normalized === 'replace'
+        ? 'Publication remplacée sur Facebook'
+        : 'Nouvelle publication créée sur Facebook'
+    );
+  }
+  return { ...result, mode: normalized };
 }
 
 /** Approuve un post en attente de validation et le publie. */
@@ -456,6 +547,7 @@ module.exports = {
   createPostFromEvent,
   generateAndPublish,
   publishPost,
+  republishPost,
   approvePost,
   regeneratePost,
   processPending,

@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS posts (
   title            TEXT,
   contenu          TEXT NOT NULL,
   link             TEXT,
+  image_url        TEXT,                            -- image publique jointe au post Facebook
+  include_event_image INTEGER NOT NULL DEFAULT 1,
   -- pending | pending_approval | publishing | published | failed | cancelled
   statut           TEXT NOT NULL DEFAULT 'pending',
   fb_post_id       TEXT,
@@ -36,6 +38,28 @@ CREATE TABLE IF NOT EXISTS posts (
   published_at     TEXT,
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS repo_images (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_source      TEXT NOT NULL,
+  file_name        TEXT NOT NULL,
+  content_type     TEXT NOT NULL,
+  file_size        INTEGER NOT NULL,
+  file_data        BYTEA NOT NULL,
+  created_at       TEXT NOT NULL,
+  FOREIGN KEY (repo_source) REFERENCES repos (full_name) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_repo_images_repo ON repo_images (repo_source, created_at);
+
+CREATE TABLE IF NOT EXISTS post_images (
+  post_id          INTEGER NOT NULL,
+  repo_image_id    INTEGER NOT NULL,
+  position         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (post_id, repo_image_id),
+  FOREIGN KEY (post_id) REFERENCES posts (id) ON DELETE CASCADE,
+  FOREIGN KEY (repo_image_id) REFERENCES repo_images (id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_statut      ON posts (statut);

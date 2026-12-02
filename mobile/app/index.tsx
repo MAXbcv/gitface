@@ -174,7 +174,13 @@ export default function HomeScreen() {
                     : 'Serveur connecté'}
                 </Text>
               </View>
-              <Pressable onPress={() => router.push('/settings')} style={styles.gear} hitSlop={10}>
+              <Pressable
+                onPress={() => router.push('/settings')}
+                style={styles.gear}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Réglages"
+              >
                 <Ionicons name="settings-outline" size={22} color={colors.text} />
               </Pressable>
             </View>

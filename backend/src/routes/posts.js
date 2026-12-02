@@ -4,6 +4,7 @@ const express = require('express');
 const { getDb, nowIso, audit } = require('../db/db');
 const {
   publishPost,
+  republishPost,
   approvePost,
   regeneratePost,
   serializePost,
@@ -12,6 +13,10 @@ const { truncate, MAX_MESSAGE_LENGTH } = require('../services/github');
 const { asyncHandler } = require('../middleware/errors');
 
 const router = express.Router();
+const MAX_IMAGES_PER_POST = 10;
+// Statuts dont le contenu et les images restent modifiables (les posts publiés
+// peuvent être édités pour préparer une republication).
+const EDITABLE_STATUSES = ['pending', 'pending_approval', 'failed', 'published'];
 const VALID_STATUSES = [
   'pending',
   'pending_approval',
@@ -152,8 +157,81 @@ router.get(
     const events = (await db
       .prepare('SELECT * FROM audit_log WHERE post_id = ? ORDER BY created_at ASC, id ASC')
       .all(post.id)).map((e) => ({ ...e, metadata: e.metadata ? JSON.parse(e.metadata) : null }));
+    const images = await db
+      .prepare(
+        `SELECT ri.id, ri.repo_source, ri.file_name, ri.content_type, ri.file_size, ri.created_at
+         FROM post_images pi JOIN repo_images ri ON ri.id = pi.repo_image_id
+         WHERE pi.post_id = ? ORDER BY pi.position ASC, pi.repo_image_id ASC`
+      )
+      .all(post.id);
 
-    return res.json({ ...serializePost(post), events });
+    return res.json({
+      ...serializePost(post),
+      include_event_image: Boolean(post.include_event_image),
+      images: images.map((image) => ({
+        ...image,
+        id: Number(image.id),
+        file_size: Number(image.file_size),
+      })),
+      events,
+    });
+  })
+);
+
+router.put(
+  '/:id/images',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const post = await db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post introuvable' });
+    if (!EDITABLE_STATUSES.includes(post.statut)) {
+      return res
+        .status(409)
+        .json({ error: `Les images ne peuvent pas être modifiées au statut « ${post.statut} ».` });
+    }
+
+    const body = req.body || {};
+    if (!Array.isArray(body.image_ids) || body.image_ids.length > MAX_IMAGES_PER_POST) {
+      return res.status(400).json({ error: `Choisis au maximum ${MAX_IMAGES_PER_POST} images.` });
+    }
+    const imageIds = body.image_ids.map(Number);
+    if (imageIds.some((id) => !Number.isSafeInteger(id) || id <= 0) || new Set(imageIds).size !== imageIds.length) {
+      return res.status(400).json({ error: 'La sélection d’images est invalide.' });
+    }
+    if (typeof body.include_event_image !== 'boolean') {
+      return res.status(400).json({ error: 'include_event_image doit être un booléen.' });
+    }
+    const includeEventImage = Boolean(body.include_event_image && post.image_url);
+    if (imageIds.length + Number(includeEventImage) > MAX_IMAGES_PER_POST) {
+      return res.status(400).json({ error: `Un post Facebook peut contenir au maximum ${MAX_IMAGES_PER_POST} images.` });
+    }
+
+    if (imageIds.length) {
+      const placeholders = imageIds.map(() => '?').join(', ');
+      const owned = await db
+        .prepare(
+          `SELECT id FROM repo_images WHERE repo_source = ? AND id IN (${placeholders})`
+        )
+        .all(post.repo_source, ...imageIds);
+      if (owned.length !== imageIds.length) {
+        return res.status(400).json({ error: 'Une ou plusieurs images ne correspondent pas à ce dépôt.' });
+      }
+    }
+
+    await db.prepare('DELETE FROM post_images WHERE post_id = ?').run(post.id);
+    for (const [position, imageId] of imageIds.entries()) {
+      // eslint-disable-next-line no-await-in-loop
+      await db
+        .prepare('INSERT INTO post_images (post_id, repo_image_id, position) VALUES (?, ?, ?)')
+        .run(post.id, imageId, position);
+    }
+    const updatedAt = nowIso();
+    await db
+      .prepare('UPDATE posts SET include_event_image = ?, updated_at = ? WHERE id = ?')
+      .run(includeEventImage ? 1 : 0, updatedAt, post.id);
+    await audit(post.id, 'images_updated', 'Images de publication modifiées depuis l’application');
+
+    return res.json({ ok: true, include_event_image: includeEventImage, image_ids: imageIds });
   })
 );
 
@@ -190,7 +268,7 @@ router.patch(
     const db = getDb();
     const post = await db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Post introuvable' });
-    if (!['pending', 'pending_approval', 'failed'].includes(post.statut)) {
+    if (!EDITABLE_STATUSES.includes(post.statut)) {
       return res
         .status(409)
         .json({ error: `Impossible de modifier un post au statut « ${post.statut} ».` });
@@ -215,7 +293,11 @@ router.patch(
       )
       .run(contenu === undefined ? null : String(contenu).trim(), title ?? null, ts, post.id);
 
-    await audit(post.id, 'edited', 'Contenu modifié avant publication');
+    await audit(
+      post.id,
+      'edited',
+      post.statut === 'published' ? 'Contenu modifié après publication' : 'Contenu modifié avant publication'
+    );
     return res.json(serializePost(await db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id)));
   })
 );
@@ -259,6 +341,18 @@ router.post(
       return res.status(result.status || 500).json({ error: result.error, post: result.post });
     }
     return res.json({ ok: true, post: result.post, ai: result.ai });
+  })
+);
+
+router.post(
+  '/:id/republish',
+  asyncHandler(async (req, res) => {
+    const mode = (req.body || {}).mode === 'replace' ? 'replace' : 'new';
+    const result = await republishPost(req.params.id, { mode });
+    if (!result.ok) {
+      return res.status(result.status || 500).json({ error: result.error, post: result.post });
+    }
+    return res.json({ ok: true, post: result.post, mode: result.mode, mocked: result.mocked });
   })
 );
 

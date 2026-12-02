@@ -3,6 +3,7 @@
 const MAX_COMMITS_LISTED = 5;
 const MAX_MESSAGE_LENGTH = 5000;
 const MAX_FILES = 40;
+const IMAGE_EXTENSIONS = /\.(?:jpe?g|png)$/i;
 
 function firstLine(text = '') {
   return String(text).split('\n')[0].trim();
@@ -66,6 +67,78 @@ function repoUrl(payload) {
   return payload?.repository?.html_url || '';
 }
 
+function eventImageUrl(eventName, payload) {
+  const repository = payload?.repository || {};
+  if (repository.private) return null;
+
+  if (eventName === 'push') {
+    const candidates = new Set();
+    const removed = new Set();
+    for (const commit of payload.commits || []) {
+      for (const file of [...(commit.added || []), ...(commit.modified || [])]) {
+        if (IMAGE_EXTENSIONS.test(file)) candidates.add(file);
+      }
+      for (const file of commit.removed || []) removed.add(file);
+    }
+    const paths = [...candidates].filter((file) => !removed.has(file));
+    paths.sort((a, b) => {
+      const priority = /(screenshot|capture|preview|banner|cover)/i;
+      return Number(priority.test(b)) - Number(priority.test(a));
+    });
+    const fullName = repository.full_name;
+    const commit = payload.after;
+    if (!fullName || !commit || !paths.length) return null;
+    const repoPath = fullName.split('/').map(encodeURIComponent).join('/');
+    const imagePath = paths[0].split('/').map(encodeURIComponent).join('/');
+    return `https://raw.githubusercontent.com/${repoPath}/${encodeURIComponent(commit)}/${imagePath}`;
+  }
+
+  if (eventName === 'release') {
+    const asset = (payload.release?.assets || []).find((item) => {
+      const imageType = /^image\/(?:jpeg|png)$/i.test(item.content_type || '');
+      return imageType || IMAGE_EXTENSIONS.test(item.name || item.browser_download_url || '');
+    });
+    return asset?.browser_download_url || null;
+  }
+
+  return null;
+}
+
+async function findRepositoryImage(fullName, ref, { privateRepo = false, token = '' } = {}) {
+  if (!fullName || !ref || privateRepo) return null;
+
+  try {
+    const repoPath = fullName.split('/').map(encodeURIComponent).join('/');
+    const treeUrl = `https://api.github.com/repos/${repoPath}/git/trees/${encodeURIComponent(ref)}?recursive=1`;
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const response = await fetch(treeUrl, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+
+    const tree = await response.json();
+    const images = (tree.tree || []).filter(
+      (item) => item.type === 'blob' && IMAGE_EXTENSIONS.test(item.path || '') && (item.size || 0) <= 8_000_000
+    );
+    images.sort((a, b) => {
+      const priority = /(screenshot|capture|preview|banner|cover)/i;
+      return Number(priority.test(b.path)) - Number(priority.test(a.path));
+    });
+    if (!images.length) return null;
+
+    const imagePath = images[0].path.split('/').map(encodeURIComponent).join('/');
+    return `https://raw.githubusercontent.com/${repoPath}/${encodeURIComponent(ref)}/${imagePath}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Normalise un événement GitHub en une « intention de publication ».
  * Retourne null si l'événement ne doit pas produire de post.
@@ -112,6 +185,9 @@ function parseGithubEvent(eventName, payload) {
         commit_messages: commitMessages,
         files,
         url: compareUrl,
+        image_url: eventImageUrl(eventName, payload),
+        image_ref: payload.after || payload.head_commit?.id,
+        repo_private: Boolean(payload.repository?.private),
         event: 'push',
       },
       raw: payload,
@@ -143,6 +219,9 @@ function parseGithubEvent(eventName, payload) {
         files: [],
         commit_messages: [],
         url: release.html_url || `${repoUrl(payload)}/releases/tag/${tag}`,
+        image_url: eventImageUrl(eventName, payload),
+        image_ref: release.target_commitish || tag,
+        repo_private: Boolean(payload.repository?.private),
         event: 'release',
       },
       raw: payload,
@@ -163,6 +242,8 @@ module.exports = {
   buildPostContent,
   formatCommitSummary,
   collectFiles,
+  eventImageUrl,
+  findRepositoryImage,
   truncate,
   MAX_MESSAGE_LENGTH,
 };

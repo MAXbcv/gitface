@@ -33,7 +33,7 @@ function buildApp() {
     cors({
       origin: origins,
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Hub-Signature-256'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Hub-Signature-256', 'X-File-Name'],
     })
   );
 
