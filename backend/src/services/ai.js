@@ -390,9 +390,9 @@ async function ensureDefaultProvider() {
 
 function buildPrompt({ repo, eventType, title, branch, commitMessages, files, releaseNotes, currentContent, tone, language }) {
   const lines = [
-    'Tu rédiges un post Facebook court et engageant pour annoncer une mise à jour d’un projet de développement.',
+    'Tu rédiges un post façon storytelling, dans le style des publications LinkedIn : on raconte une petite histoire (contexte / défi / avancée), pas une simple annonce plate.',
     `Projet : ${repo || 'inconnu'}`,
-    `Type d’événement : ${eventType === 'release' ? 'nouvelle release' : 'push / mise à jour'}`,
+    `Type d'événement : ${eventType === 'release' ? 'nouvelle release' : 'push / mise à jour'}`,
   ];
   if (title) lines.push(`Titre : ${title}`);
   if (branch) lines.push(`Branche ou version : ${branch}`);
@@ -402,9 +402,14 @@ function buildPrompt({ repo, eventType, title, branch, commitMessages, files, re
   if (currentContent) lines.push(`Brouillon actuel (à améliorer) :\n${truncate(currentContent, 1200)}`);
   lines.push(
     '',
-    `Écris un post en ${language || 'français'}, ton ${tone || 'enthousiaste mais professionnel'}, 2 à 3 phrases maximum.`,
-    'Pas de jargon technique inutile, pas de liste à puces, pas de titre en majuscules.',
-    'Tu peux terminer par au maximum 2 hashtags pertinents.',
+    `Écris en ${language || 'français'}, ton ${tone || 'enthousiaste mais professionnel'}.`,
+    "Structure façon post LinkedIn, en 4 blocs séparés par un retour à la ligne :",
+    "1. Une accroche courte (1 phrase qui donne envie de lire la suite).",
+    "2. Un court passage qui pose le contexte ou le défi (pourquoi ce changement).",
+    "3. Un court passage sur ce qui a été fait, en termes simples et concrets.",
+    "4. Une phrase de clôture (ce que ça change concrètement, ou une ouverture).",
+    '6 à 9 phrases au total maximum, réparties sur ces 4 blocs. Pas de jargon technique inutile, pas de liste à puces visibles, pas de titre en majuscules.',
+    'Tu peux terminer par au maximum 3 hashtags pertinents, sur leur propre ligne.',
     'Réponds uniquement avec le texte du post, sans guillemets ni explication.'
   );
   return lines.join('\n');
