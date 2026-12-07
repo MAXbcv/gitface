@@ -1,0 +1,54 @@
+name: Build Android APK (EAS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+
+jobs:
+  build:
+    name: Build & download APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Expo & EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build APK sur EAS (bloquant)
+        run: eas build --platform android --profile production --non-interactive
+
+      - name: Récupérer l'URL de l'APK
+        id: build
+        run: |
+          URL=$(eas build:list --platform android --status finished --limit 1 --non-interactive --json | node -pe "JSON.parse(require('fs').readFileSync(0)).valueOf()[0].artifacts.buildUrl")
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Télécharger l'APK
+        run: curl -L "${{ steps.build.outputs.url }}" -o giface.apk
+
+      - name: Mettre l'APK à disposition (artifact de l'Action)
+        uses: actions/upload-artifact@v4
+        with:
+          name: giface
+          path: mobile/giface.apk
